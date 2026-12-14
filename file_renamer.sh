@@ -27,6 +27,7 @@ DEFAULT_SOURCE_DIR="."
 DEFAULT_EXTENSIONS=""
 DEFAULT_REMOVE_WORDS=""
 DEFAULT_REMOVE_SPECIAL="true"
+DEFAULT_REMOVE_BRACKETS="false"
 DEFAULT_REPLACE_SPACE="false"
 DEFAULT_ADD_ZERO="true"
 DEFAULT_DRY_RUN="false"
@@ -95,6 +96,7 @@ write_config_content() {
   EXTENSIONS=$DEFAULT_EXTENSIONS
   REMOVE_WORDS=$DEFAULT_REMOVE_WORDS
   REMOVE_SPECIAL=$DEFAULT_REMOVE_SPECIAL
+  REMOVE_BRACKETS=$DEFAULT_REMOVE_BRACKETS
   REPLACE_SPACE=$DEFAULT_REPLACE_SPACE
   ADD_ZERO=$DEFAULT_ADD_ZERO
   DRY_RUN=$DEFAULT_DRY_RUN
@@ -200,6 +202,7 @@ validate_and_fix_config() {
   ensure_config_key "EXTENSIONS" "$DEFAULT_EXTENSIONS"
   ensure_config_key "REMOVE_WORDS" "$DEFAULT_REMOVE_WORDS"
   ensure_config_key "REMOVE_SPECIAL" "$DEFAULT_REMOVE_SPECIAL"
+  ensure_config_key "REMOVE_BRACKETS" "$DEFAULT_REMOVE_BRACKETS"
   ensure_config_key "REPLACE_SPACE" "$DEFAULT_REPLACE_SPACE"
   ensure_config_key "ADD_ZERO" "$DEFAULT_ADD_ZERO"
   ensure_config_key "DRY_RUN" "$DEFAULT_DRY_RUN"
@@ -246,8 +249,7 @@ transform_remove_words() {
   printf "%s" "$text"
 }
 
-# Step C3: Remove Special Characters
-
+# Remove Special Characters
 transform_remove_special() {
   local text="$1"
   local remove_special="$2"
@@ -260,8 +262,7 @@ transform_remove_special() {
   fi
 }
 
-# Step C4: Add Leading Zero to single digits 1-9
-
+# Add Leading Zero to single digits 1-9
 transform_add_zero() {
   local text="$1"
   local add_zero="$2"
@@ -275,8 +276,7 @@ transform_add_zero() {
   fi
 }
 
-# Step C5: Residual Space Cleanup
-
+# Residual Space Cleanup
 transform_cleanup_spaces() {
   local text="$1"
 
@@ -284,8 +284,7 @@ transform_cleanup_spaces() {
   printf "%s" "$text" | tr -s ' ' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
 }
 
-# Step C6: Replace Spaces with Underlines
-
+# Replace Spaces with Underlines
 transform_replace_space() {
   local text="$1"
   local replace_space="$2"
@@ -298,17 +297,49 @@ transform_replace_space() {
   fi
 }
 
-# Composite transformation pipeline
+# Purely strips inner bracket pairs first so nested brackets like [a [b] c] unwrap safely
+# without crossing outside text between separate bracket blocks.
+strip_innermost_brackets_once() {
+  printf "%s" "$1" | sed -E 's/\[[^][]*\]//g'
+}
 
+# Purely removes balanced [...] segments one layer at a time while leaving
+# unclosed '[' untouched for downstream rules to handle.
+transform_remove_brackets() {
+  local text="$1"
+  local remove_brackets="$2"
+  local current next
+
+  if [ "$remove_brackets" != "true" ]; then
+    printf "%s" "$text"
+    return 0
+  fi
+
+  current="$text"
+  while :; do
+    next=$(strip_innermost_brackets_once "$current")
+    if [ "$next" = "$current" ]; then
+      break
+    fi
+    current="$next"
+  done
+
+  printf "%s" "$current"
+}
+
+# Composite transformation pipeline: applies lowercase, bracket removal, word removal,
+# special-character cleanup, zero-padding, space cleanup, and underscore replacement in strict order.
 sanitize_filename() {
   local filename="$1"
   local remove_words="$2"
   local remove_special="$3"
-  local replace_space="$4"
-  local add_zero="$5"
+  local remove_brackets="$4"
+  local replace_space="$5"
+  local add_zero="$6"
   local result
 
   result=$(transform_lowercase "$filename")
+  result=$(transform_remove_brackets "$result" "$remove_brackets")
   result=$(transform_remove_words "$result" "$remove_words")
   result=$(transform_remove_special "$result" "$remove_special")
   result=$(transform_add_zero "$result" "$add_zero")
@@ -374,6 +405,7 @@ main() {
   EXTENSIONS=$(get_config_value "EXTENSIONS")
   REMOVE_WORDS=$(get_config_value "REMOVE_WORDS")
   REMOVE_SPECIAL=$(get_boolean_config_value "REMOVE_SPECIAL")
+  REMOVE_BRACKETS=$(get_boolean_config_value "REMOVE_BRACKETS")
   REPLACE_SPACE=$(get_boolean_config_value "REPLACE_SPACE")
   ADD_ZERO=$(get_boolean_config_value "ADD_ZERO")
   DRY_RUN=$(get_boolean_config_value "DRY_RUN")
@@ -415,8 +447,8 @@ main() {
 
       total_processed=$((total_processed + 1))
 
-      # Sanitize base name
-      new_base_name=$(sanitize_filename "$base_name" "$REMOVE_WORDS" "$REMOVE_SPECIAL" "$REPLACE_SPACE" "$ADD_ZERO")
+      # Sanitize base name using the configured transformation rules
+      new_base_name=$(sanitize_filename "$base_name" "$REMOVE_WORDS" "$REMOVE_SPECIAL" "$REMOVE_BRACKETS" "$REPLACE_SPACE" "$ADD_ZERO")
 
       # Reattach original extension (or keep clean if none)
       if [ -n "$ext" ]; then
