@@ -87,9 +87,10 @@ log_critical() {
 
 # ------------------------------------------------------------------------------
 
-generate_default_config() {
-  cat << EOF > "$CONFIG_FILE"
-
+# Writes a complete configuration file using the default values.
+write_config_content() {
+    local target_file="$1"
+    cat << EOF > "$target_file"
   SOURCE_DIR=$DEFAULT_SOURCE_DIR
   EXTENSIONS=$DEFAULT_EXTENSIONS
   REMOVE_WORDS=$DEFAULT_REMOVE_WORDS
@@ -98,13 +99,23 @@ generate_default_config() {
   ADD_ZERO=$DEFAULT_ADD_ZERO
   DRY_RUN=$DEFAULT_DRY_RUN
 EOF
-  log_notice "Generated default configuration file: $CONFIG_FILE"
 }
 
+# Creates the default configuration file and records the event in the log.
+generate_default_config() {
+    write_config_content "$CONFIG_FILE"
+    log_notice "Generated default configuration file: $CONFIG_FILE"
+}
+
+# Checks whether the configuration file exists and creates it with defaults if missing.
+# Returns 0 if the configuration file already existed, or 1 if it was newly generated.
 init_config() {
   if [ ! -f "$CONFIG_FILE" ]; then
-  generate_default_config
+    generate_default_config
+    return 1
   fi
+
+  return 0
 }
 
 get_config_value() {
@@ -121,13 +132,69 @@ ensure_config_key() {
   local key="$1"
   local default_val="$2"
   if ! grep -q "^[[:space:]]*$key=" "$CONFIG_FILE" 2>/dev/null; then
-  printf "%s=%s\n" "$key" "$default_val" >> "$CONFIG_FILE"
-  log_notice "Added missing configuration key '$key' with default value."
+    printf "%s=%s\n" "$key" "$default_val" >> "$CONFIG_FILE"
+    log_notice "Added missing configuration key '$key' with default value."
   fi
 }
 
+# Purely checks whether a value is an exact lowercase boolean ("true" or "false").
+is_valid_boolean() {
+    case "$1" in
+        true|false)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+# Purely normalizes a boolean value, falling back to "false" when invalid.
+normalize_boolean_or_false() {
+    if is_valid_boolean "$1"; then
+        printf "%s" "$1"
+    else
+        printf "false"
+    fi
+}
+
+# Purely resolves the default boolean value for a configuration key, falling back to "false".
+get_default_boolean_for_key() {
+    local key="$1"
+    local default_var="DEFAULT_${key}"
+    local default_val="false"
+
+    # Safely reads DEFAULT_<KEY> when defined in the current shell environment
+    if eval "[ \"\${${default_var}+x}\" = \"x\" ]"; then
+        eval "default_val=\"\${${default_var}}\""
+    fi
+
+    normalize_boolean_or_false "$default_val"
+}
+
+# Reads a boolean configuration key, logs a fallback notice if invalid, and returns a normalized boolean.
+get_boolean_config_value() {
+    local key="$1"
+    local raw_val default_val
+
+    raw_val=$(get_config_value "$key")
+    default_val=$(get_default_boolean_for_key "$key")
+
+    if ! is_valid_boolean "$raw_val"; then
+        log_notice "Invalid boolean value '$raw_val' for '$key'. Falling back to default '$default_val'."
+        printf "%s" "$default_val"
+        return 0
+    fi
+
+    printf "%s" "$raw_val"
+}
+
+# Ensures the configuration file exists and adds any missing keys with their default values.
+# Returns 0 when ready to process files, or 1 when a new configuration file was generated.
 validate_and_fix_config() {
-  init_config
+  if ! init_config; then
+    return 1
+  fi
 
   ensure_config_key "SOURCE_DIR" "$DEFAULT_SOURCE_DIR"
   ensure_config_key "EXTENSIONS" "$DEFAULT_EXTENSIONS"
@@ -136,6 +203,8 @@ validate_and_fix_config() {
   ensure_config_key "REPLACE_SPACE" "$DEFAULT_REPLACE_SPACE"
   ensure_config_key "ADD_ZERO" "$DEFAULT_ADD_ZERO"
   ensure_config_key "DRY_RUN" "$DEFAULT_DRY_RUN"
+
+  return 0
 }
 
 # ------------------------------------------------------------------------------
@@ -151,13 +220,13 @@ transform_lowercase() {
 }
 
 transform_remove_words() {
-local text="$1"
-local remove_words_str="$2"
+  local text="$1"
+  local remove_words_str="$2"
 
-if [ -z "$remove_words_str" ]; then
-    printf "%s" "$text"
-    return
-fi
+  if [ -z "$remove_words_str" ]; then
+      printf "%s" "$text"
+      return
+  fi
 
   # Split remove words by comma and process each
   old_ifs="$IFS"
@@ -286,6 +355,7 @@ is_extension_allowed() {
 
 # ------------------------------------------------------------------------------
 
+# Orchestrates configuration initialization, validation, recursive file scanning, and renaming.
 main() {
   # Ensure log file exists or create it
   touch "$LOG_FILE"
@@ -293,15 +363,20 @@ main() {
   log_notice "Session started."
 
   # Phase A: Initialization and Environment Validation
-  validate_and_fix_config
+  if ! validate_and_fix_config; then
+    log_notice "Configuration file was missing and has been created. Please review '$CONFIG_FILE' before running the script again."
+    log_notice "Session finished."
+    printf "Default '%s' created. Please review and configure it, then run the script again.\n" "$CONFIG_FILE"
+    return 0
+  fi
 
   SOURCE_DIR=$(get_config_value "SOURCE_DIR")
   EXTENSIONS=$(get_config_value "EXTENSIONS")
   REMOVE_WORDS=$(get_config_value "REMOVE_WORDS")
-  REMOVE_SPECIAL=$(get_config_value "REMOVE_SPECIAL")
-  REPLACE_SPACE=$(get_config_value "REPLACE_SPACE")
-  ADD_ZERO=$(get_config_value "ADD_ZERO")
-  DRY_RUN=$(get_config_value "DRY_RUN")
+  REMOVE_SPECIAL=$(get_boolean_config_value "REMOVE_SPECIAL")
+  REPLACE_SPACE=$(get_boolean_config_value "REPLACE_SPACE")
+  ADD_ZERO=$(get_boolean_config_value "ADD_ZERO")
+  DRY_RUN=$(get_boolean_config_value "DRY_RUN")
 
   if [ ! -d "$SOURCE_DIR" ]; then
       log_critical "Source directory '$SOURCE_DIR' does not exist or is not a directory."
